@@ -39,6 +39,46 @@ object MemAnaCommand {
         }
     }
 
+    @CommandBody
+    val web = subCommand {
+        execute<ProxyCommandSender> { sender, _, _ ->
+            val target = MemoryAnalyzer.webPort
+            if (WebServer.isRunning) {
+                if (WebServer.currentPort == target) {
+                    sender.sendMessage("&a[MemAna] &7Web 已在运行: &fhttp://localhost:${WebServer.currentPort}".colored())
+                } else {
+                    sender.sendMessage("&e[MemAna] &7检测到端口已改 (${WebServer.currentPort} → $target)，正在重启...".colored())
+                    WebServer.stop()
+                    val p = WebServer.start(target)
+                    if (p != null) sender.sendMessage("&a[MemAna] &7Web 已切换到: &fhttp://localhost:$p".colored())
+                    else sender.sendMessage("&c[MemAna] &7启动失败，详见控制台。".colored())
+                }
+            } else {
+                val p = WebServer.start(target)
+                if (p != null) sender.sendMessage("&a[MemAna] &7Web 已启动: &fhttp://localhost:$p".colored())
+                else sender.sendMessage("&c[MemAna] &7启动失败：所有候选端口均不可用，详见控制台。".colored())
+            }
+        }
+        literal("stop") {
+            execute<ProxyCommandSender> { sender, _, _ ->
+                if (WebServer.isRunning) {
+                    WebServer.stop()
+                    sender.sendMessage("&a[MemAna] &7Web 已停止。".colored())
+                } else {
+                    sender.sendMessage("&e[MemAna] &7Web 当前未运行。".colored())
+                }
+            }
+        }
+        literal("restart") {
+            execute<ProxyCommandSender> { sender, _, _ ->
+                WebServer.stop()
+                val p = WebServer.start(MemoryAnalyzer.webPort)
+                if (p != null) sender.sendMessage("&a[MemAna] &7Web 已重启: &fhttp://localhost:$p".colored())
+                else sender.sendMessage("&c[MemAna] &7重启失败，详见控制台。".colored())
+            }
+        }
+    }
+
     private fun generateReport(): File {
         val now = Date()
         val dir = File(getDataFolder(), "reports").apply { mkdirs() }

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MemoryAnalyzer · 实时</title>
+<style>
+  body{font:14px/1.4 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;margin:16px;background:#0f1115;color:#e6e6e6}
+  h1{font-size:18px;margin:0 0 8px}
+  .meta{color:#9aa;margin-bottom:12px}
+  table{width:100%;border-collapse:collapse;background:#161a22;border-radius:8px;overflow:hidden}
+  th,td{padding:8px 10px;border-bottom:1px solid #222a36;text-align:left;vertical-align:top}
+  th{background:#1c2230;color:#9bd;font-weight:600;cursor:pointer;user-select:none}
+  tbody tr:hover{background:#1a212c}
+  .bar{height:8px;background:#222a36;border-radius:4px;overflow:hidden}
+  .bar>div{height:100%;background:linear-gradient(90deg,#4cc2ff,#8e6bff)}
+  details{margin:0}
+  summary{cursor:pointer;color:#9bd}
+  code{background:#1c2230;padding:1px 6px;border-radius:4px;color:#cde}
+  .num{text-align:right;font-variant-numeric:tabular-nums}
+  .pill{display:inline-block;padding:1px 8px;border-radius:10px;background:#222a36;color:#9bd;font-size:12px}
+  .top td{padding:4px 8px;font-size:12px;color:#bcd}
+  .top th{background:#1a212c;color:#9bd;font-weight:500;font-size:12px;padding:4px 8px}
+  tr.main{cursor:pointer}
+  tr.detail>td{background:#10141c;padding:8px 12px}
+  tr.detail .top{width:100%;border-radius:4px}
+  td.toggle{color:#9bd;text-align:center;width:24px;user-select:none}
+  .arrows{display:inline-flex;flex-direction:column;align-items:center;line-height:0.8;font-size:8px;margin-left:6px;vertical-align:middle}
+  .arrows .ar{display:block;height:8px;color:#3a4456}
+  .arrows .ar.on{color:#4cc2ff}
+  .toolbar{display:flex;gap:12px;align-items:center;margin-bottom:8px}
+  input,select,button{background:#1c2230;color:#e6e6e6;border:1px solid #2a3344;border-radius:6px;padding:4px 8px}
+</style>
+</head>
+<body>
+<h1>MemoryAnalyzer · 实时</h1>
+<div class="meta" id="meta">加载中...</div>
+<div class="toolbar">
+  <label>刷新间隔 <select id="interval">
+    <option value="2000">2s</option>
+    <option value="5000" selected>5s</option>
+    <option value="10000">10s</option>
+    <option value="30000">30s</option>
+  </select></label>
+  <label>过滤 <input id="filter" placeholder="插件名..."></label>
+  <button id="pause">暂停</button>
+</div>
+<table>
+  <thead>
+    <tr>
+      <th style="width:24px"></th>
+      <th data-k="name">插件</th>
+      <th>版本</th>
+      <th class="num" data-k="mb">静态内存</th>
+      <th data-k="pct">占比</th>
+      <th class="num" data-k="classes">类数</th>
+      <th class="num" data-k="tasks">任务</th>
+    </tr>
+  </thead>
+  <tbody id="rows"></tbody>
+</table>
+<script>
+let sortKey='pct', sortDir='desc', paused=false, timer=null;
+const COLS=7;
+function applyArrows(){
+  document.querySelectorAll('th[data-k]').forEach(th=>{
+    const k=th.dataset.k;
+    th.dataset.label=th.dataset.label||th.textContent;
+    const up = (k===sortKey && sortDir==='asc') ? '<span class="ar on">▲</span>' : '<span class="ar">▲</span>';
+    const dn = (k===sortKey && sortDir==='desc') ? '<span class="ar on">▼</span>' : '<span class="ar">▼</span>';
+    th.innerHTML=th.dataset.label+' <span class="arrows">'+up+dn+'</span>';
+  });
+}
+async function tick(){
+  if(paused) return;
+  try{
+    const r=await fetch('/api/stats',{cache:'no-store'});
+    const d=await r.json();
+    render(d);
+  }catch(e){document.getElementById('meta').textContent='错误: '+e}
+}
+function render(d){
+  const usedMB=fmtBytes(d.runtime.used);
+  const maxMB=fmtBytes(d.runtime.max);
+  document.getElementById('meta').textContent=
+    new Date(d.timestamp).toLocaleTimeString()+' · JVM 已用 '+usedMB+' / 上限 '+maxMB+' · 共 '+d.plugins.length+' 个插件';
+  const filter=document.getElementById('filter').value.toLowerCase();
+  const list=d.plugins.filter(p=>p.name.toLowerCase().includes(filter));
+  const total=d.plugins.reduce((s,p)=>s+p.bytes,0)||1;
+  if(sortKey){
+    list.sort((a,b)=>{
+      let va, vb;
+      if(sortKey==='pct'){ va=a.bytes; vb=b.bytes; }
+      else { va=a[sortKey]; vb=b[sortKey]; }
+      if(typeof va==='number') return sortDir==='desc'?vb-va:va-vb;
+      return sortDir==='desc'?String(vb).localeCompare(String(va)):String(va).localeCompare(String(vb));
+    });
+  }
+  const tbody=document.getElementById('rows');
+  // 记住当前展开的插件，刷新后保持
+  const openSet = new Set();
+  tbody.querySelectorAll('tr.detail.open').forEach(tr=>openSet.add(tr.dataset.name));
+  tbody.innerHTML=list.map(p=>{
+    const pct=(p.bytes/total*100).toFixed(1);
+    const top=p.top.slice(0,15).map(t=>
+      '<tr><td><code>'+escape(t.field)+'</code></td><td>'+escape(t.type)+'</td><td class="num">'+fmtBytes(t.bytes)+'</td></tr>'
+    ).join('');
+    const isOpen = openSet.has(p.name);
+    const arrow = isOpen ? '▼' : '▶';
+    return '<tr class="main" data-name="'+escape(p.name)+'">'+
+      '<td class="toggle">'+arrow+'</td>'+
+      '<td><b>'+escape(p.name)+'</b></td>'+
+      '<td><span class="pill">'+escape(p.version)+'</span></td>'+
+      '<td class="num">'+fmtBytes(p.bytes)+'</td>'+
+      '<td><div class="bar"><div style="width:'+pct+'%"></div></div><small>'+pct+'%</small></td>'+
+      '<td class="num">'+p.classes+'</td>'+
+      '<td class="num">'+p.tasks+'</td>'+
+      '</tr>'+
+      '<tr class="detail '+(isOpen?'open':'')+'" data-name="'+escape(p.name)+'" '+(isOpen?'':'style="display:none"')+'>'+
+        '<td colspan="'+COLS+'"><table class="top"><thead><tr><th>字段</th><th>类型</th><th class="num">大小</th></tr></thead><tbody>'+top+'</tbody></table></td>'+
+      '</tr>';
+  }).join('');
+  // 绑定行点击切换
+  tbody.querySelectorAll('tr.main').forEach(tr=>{
+    tr.onclick=()=>{
+      const detail=tr.nextElementSibling;
+      const open=!detail.classList.contains('open');
+      detail.classList.toggle('open',open);
+      detail.style.display=open?'':'none';
+      tr.querySelector('.toggle').textContent=open?'▼':'▶';
+    };
+  });
+}
+function fmtBytes(b){
+  if(b<1024) return b+' B';
+  if(b<1048576) return (b/1024).toFixed(2)+' KB';
+  if(b<1073741824) return (b/1048576).toFixed(2)+' MB';
+  return (b/1073741824).toFixed(2)+' GB';
+}
+function escape(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+document.querySelectorAll('th[data-k]').forEach(th=>th.onclick=()=>{
+  const k=th.dataset.k;
+  // 三态循环：未激活 → desc → asc → 自动(全局)
+  if(sortKey!==k){ sortKey=k; sortDir='desc'; }
+  else if(sortDir==='desc') sortDir='asc';
+  else { sortKey=null; sortDir='desc'; }
+  applyArrows(); tick();
+});
+document.getElementById('interval').onchange=e=>{clearInterval(timer);timer=setInterval(tick,+e.target.value)};
+document.getElementById('filter').oninput=tick;
+document.getElementById('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'继续':'暂停';if(!paused)tick()};
+timer=setInterval(tick,5000); applyArrows(); tick();
+</script>
+</body>
+</html>

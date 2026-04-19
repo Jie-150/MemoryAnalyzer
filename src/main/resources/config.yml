@@ -1,0 +1,3 @@
+# MemoryAnalyzer 配置
+# Web 面板端口（autoReload，修改保存即生效；下次 /memana web 时使用新值）
+web-port: 8765
